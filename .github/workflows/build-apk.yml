@@ -1,0 +1,71 @@
+name: Build APK
+on:
+  push:
+    paths:
+      - 'builds/**/config.json'
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Find newest web build
+        id: project
+        shell: bash
+        run: |
+          dir=$(find builds -mindepth 2 -maxdepth 2 -name config.json -printf '%h\n' | sort | tail -n1)
+          test -n "$dir" || { echo "No builds/<id>/config.json found"; exit 1; }
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
+          echo "id=${dir##*/}" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - name: Prepare web app
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p source
+          cfg="${{ steps.project.outputs.dir }}/config.json"
+          if [ -f "${{ steps.project.outputs.dir }}/app.zip" ]; then
+            unzip -o "${{ steps.project.outputs.dir }}/app.zip" -d source
+          else
+            url=$(jq -r '.sourceUrl // empty' "$cfg")
+            test -n "$url" || { echo "app.zip or sourceUrl required"; exit 1; }
+            curl -L --fail "$url" -o source/site-download
+            mkdir -p source/www
+            cp source/site-download source/www/index.html
+            rm source/site-download
+          fi
+          cd source
+          app_name=$(jq -r '.name // "APK Studio App"' "../$cfg")
+          app_id=$(jq -r '.pkg // "com.example.apkstudioapp"' "../$cfg")
+          if [ ! -f package.json ]; then npm init -y; fi
+          if [ ! -d www ]; then
+            mkdir -p www
+            rsync -a --exclude=www --exclude=node_modules --exclude=android --exclude=package.json --exclude=package-lock.json ./ www/
+          fi
+          npm install @capacitor/core @capacitor/cli @capacitor/android
+          npx cap init "$app_name" "$app_id" --web-dir=www || true
+          npx cap add android || true
+          npx cap sync android
+      - name: Build APK
+        run: |
+          cd source/android
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+      - name: Publish APK release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          apk=$(find source/android/app/build/outputs/apk/debug -name '*.apk' -print -quit)
+          test -n "$apk"
+          tag="apk-${{ steps.project.outputs.id }}"
+          gh release create "$tag" "$apk" --title "APK build ${{ steps.project.outputs.id }}" --notes "Built by APK Studio IDE"

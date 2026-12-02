@@ -1,0 +1,45 @@
+name: Build Flutter APK
+on:
+  push:
+    paths:
+      - 'builds/**/flutter.json'
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Find newest Flutter build
+        id: project
+        shell: bash
+        run: |
+          dir=$(find builds -mindepth 2 -maxdepth 2 -name flutter.json -printf '%h\n' | sort | tail -n1)
+          test -n "$dir" || { echo "No builds/<id>/flutter.json found"; exit 1; }
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
+          echo "id=${dir##*/}" >> "$GITHUB_OUTPUT"
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - name: Unpack project
+        run: mkdir source && unzip -o "${{ steps.project.outputs.dir }}/app.zip" -d source
+      - name: Build Flutter APK
+        working-directory: source
+        run: |
+          flutter pub get
+          flutter build apk --release
+      - name: Publish APK release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          apk=$(find source/build/app/outputs/flutter-apk -name '*.apk' -print -quit)
+          test -n "$apk"
+          tag="apk-${{ steps.project.outputs.id }}"
+          gh release create "$tag" "$apk" --title "Flutter APK build ${{ steps.project.outputs.id }}" --notes "Built by APK Studio IDE"
